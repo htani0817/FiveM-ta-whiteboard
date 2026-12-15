@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>ta-whiteboard board</title>
+    <style>
+        /* 板に貼る 1 枚の絵。DUI の大きさ（Config.DuiWidth × DuiHeight）いっぱいに広げる */
+        html, body {
+            margin: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #fbfbf8;
+        }
+        #image {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            display: none;
+        }
+        #image.on { display: block; }
+        /* 「〇〇さんが書いています」の帯。GTA の文字描画は日本語が化けることがあるので、ここで描く */
+        #editor {
+            position: absolute;
+            left: 50%;
+            top: 3%;
+            transform: translateX(-50%);
+            padding: 0.5em 1.1em;
+            border-radius: 999px;
+            background: rgba(27, 27, 31, 0.82);
+            color: #fff;
+            font: 600 26px/1.2 "Yu Gothic UI", "Meiryo UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+            white-space: nowrap;
+            display: none;
+        }
+        #editor.on { display: block; }
+        #editor::before {
+            content: "";
+            display: inline-block;
+            width: 0.55em;
+            height: 0.55em;
+            margin-right: 0.5em;
+            border-radius: 50%;
+            background: #f9ab00;
+            vertical-align: 0.08em;
+        }
+    </style>
+</head>
+<body>
+    <img id="image" alt="">
+    <div id="editor"></div>
+    <script>
+        (function () {
+            const resourceName = location.hostname.replace(/^cfx-nui-/, '');
+            const slotParam = new URLSearchParams(location.search).get('slot') || '0';
+            const slot = /^[0-9]{1,3}$/.test(slotParam) ? Number(slotParam) : 0;
+            const image = document.getElementById('image');
+            const editor = document.getElementById('editor');
+
+            function notifyLua(name, body) {
+                try {
+                    fetch('https://' + resourceName + '/' + name, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+                        body: JSON.stringify(Object.assign({ slot: slot }, body || {}))
+                    }).catch(function () {});
+                } catch (e) {
+                    // 知らせられなくても表示には影響させない
+                }
+            }
+
+            function setImage(src) {
+                // PNG の data URI だけを受け付ける（サーバーでも確かめている）
+                if (typeof src === 'string' && src.indexOf('data:image/png;base64,') === 0) {
+                    image.src = src;
+                    image.classList.add('on');
+                } else {
+                    image.classList.remove('on');
+                    image.removeAttribute('src');
+                }
+            }
+
+            function setEditor(name) {
+                if (typeof name === 'string' && name !== '') {
+                    editor.textContent = name + ' さんが書いています';
+                    editor.classList.add('on');
+                } else {
+                    editor.classList.remove('on');
+                    editor.textContent = '';
+                }
+            }
+
+            window.addEventListener('message', function (event) {
+                let data = event.data;
+                if (typeof data === 'string') {
+                    try { data = JSON.parse(data); } catch (e) { return; }
+                }
+                if (!data || typeof data !== 'object') return;
+                if (data.action === 'image') setImage(data.image);
+                else if (data.action === 'editor') setEditor(data.name);
+            });
+
+            notifyLua('duiReady', {});
+        })();
+    </script>
+</body>
+</html>

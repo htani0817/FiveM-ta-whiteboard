@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>ta-whiteboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="app" hidden>
+        <!-- 書く画面 -->
+        <section id="editor" class="screen" hidden>
+            <header class="bar top">
+                <div class="title">
+                    <strong>ホワイトボード</strong>
+                    <span class="draft">下書き中・確定するまでボードには出ません</span>
+                </div>
+                <div class="group">
+                    <button type="button" class="tool-btn small" id="undo" title="元に戻す (Ctrl+Z)"></button>
+                    <button type="button" class="tool-btn small" id="redo" title="やり直し (Ctrl+Y)"></button>
+                    <button type="button" class="tool-btn small" id="clear" title="全部消す"></button>
+                </div>
+                <div class="actions">
+                    <span id="status" role="status"></span>
+                    <button type="button" class="btn" id="cancel">取り消し</button>
+                    <button type="button" class="btn primary" id="commit">確定</button>
+                </div>
+            </header>
+
+            <nav class="rail" id="tools" aria-label="道具"></nav>
+
+            <main class="stage" id="stage">
+                <div class="board" id="board">
+                    <canvas id="paper"></canvas>
+                    <canvas id="overlay"></canvas>
+                    <textarea id="textInput" rows="1" spellcheck="false" hidden></textarea>
+                    <div id="cursor" hidden></div>
+                </div>
+            </main>
+
+            <footer class="bar bottom">
+                <div class="palette" id="palette" aria-label="色"></div>
+                <label class="picker" title="好きな色">
+                    <input type="color" id="picker" value="#1b1b1f">
+                    <span>ほかの色</span>
+                </label>
+                <div class="recent">
+                    <span class="label">最近</span>
+                    <div class="palette" id="recent"></div>
+                </div>
+                <div class="slider" id="widthBox">
+                    <span class="label">太さ</span>
+                    <input type="range" id="width">
+                    <span class="value" id="widthValue"></span>
+                </div>
+                <div class="slider" id="sizeBox">
+                    <span class="label">文字</span>
+                    <input type="range" id="textSize">
+                    <span class="value" id="textSizeValue"></span>
+                </div>
+            </footer>
+        </section>
+
+        <!-- 近づいて見る画面 -->
+        <section id="viewer" class="screen" hidden>
+            <header class="bar top">
+                <div class="title">
+                    <strong>ホワイトボード</strong>
+                    <span class="draft" id="viewInfo"></span>
+                </div>
+                <div class="actions">
+                    <button type="button" class="btn" id="closeView">閉じる (Esc)</button>
+                </div>
+            </header>
+            <main class="stage view" id="viewStage">
+                <div class="board" id="viewBoard"><img id="viewImage" alt=""></div>
+            </main>
+        </section>
+
+        <!-- 確認 -->
+        <div class="dialog-back" id="dialog" hidden>
+            <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogText">
+                <p id="dialogText"></p>
+                <div class="dialog-actions">
+                    <button type="button" class="btn" id="dialogNo"></button>
+                    <button type="button" class="btn danger" id="dialogYes"></button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script src="app.js"></script>
+</body>
+</html>
