@@ -374,6 +374,39 @@ local function castFromCamera(distance, ignore)
     return hit == 1, coords, normal
 end
 
+-- 2 点の間を線で調べる（床・壁・物に当たったか）
+local function probe(from, to, ignore)
+    local handle = StartExpensiveSynchronousShapeTestLosProbe(from.x, from.y, from.z, to.x, to.y, to.z, 1 | 16, ignore, 7)
+    local _, hit, coords, normal = GetShapeTestResult(handle)
+    return hit == 1, coords, normal
+end
+
+-- 置き場所を探す。カメラの先が床で、近ければそこ。
+-- 空を向いている・遠すぎるときは、向いている方向の手前で真下の床を探す
+local function findSpot(ghost)
+    local pos = GetEntityCoords(PlayerPedId())
+    local maxDist = Config.Place.maxDistance
+    local hit, coords, normal = castFromCamera(maxDist + 6.0, ghost)
+    if hit and #(pos - coords) <= maxDist then return true, coords, normal end
+
+    local dir = hit and (coords - pos) or rotationToDirection(GetGameplayCamRot(2))
+    local flat = vector3(dir.x, dir.y, 0.0)
+    local len = #flat
+    if len < 0.01 then
+        flat = GetEntityForwardVector(PlayerPedId())
+        len = 2.0
+    else
+        flat = flat / len
+    end
+    local reach = hit and math.min(len, maxDist - 0.5) or 2.0
+    local above = pos + flat * reach + vector3(0.0, 0.0, 0.5)
+
+    -- 自分とその場所の間に壁があれば置かない（壁の向こうに置かないため）
+    if probe(pos + vector3(0.0, 0.0, 0.5), above, ghost) then return false end
+
+    return probe(above, above - vector3(0.0, 0.0, 3.5), ghost)
+end
+
 -- 置けるか（距離・床の傾き・ほかのボードとの間）
 local function placeProblem(coords, normal)
     local pos = GetEntityCoords(PlayerPedId())
@@ -408,8 +441,14 @@ local function placeBoard()
 
     while placing do
         for _, c in ipairs(CONTROLS_BLOCKED) do DisableControlAction(0, c, true) end
-        local hit, coords, normal = castFromCamera(Config.Place.maxDistance + 4.0, ghost)
-        local problem = hit and placeProblem(coords, normal) or '床が見つかりません'
+        local hit, coords, normal = findSpot(ghost)
+        -- 「hit and placeProblem() or ...」と書くと、置ける（nil）ときも右側になるので分けて書く
+        local problem
+        if hit then
+            problem = placeProblem(coords, normal)
+        else
+            problem = '床が見つかりません'
+        end
         if hit then
             SetEntityCoordsNoOffset(ghost, coords.x, coords.y, coords.z, false, false, false)
             SetEntityHeading(ghost, heading)

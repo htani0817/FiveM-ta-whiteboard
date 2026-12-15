@@ -5,7 +5,7 @@ lua54 'yes'
 name 'ta-whiteboard'
 description 'Whiteboard you can place anywhere and draw on; drawings are saved and shown on the board'
 author 'Tani'
-version '1.0.0'
+version '1.0.1'
 
 ui_page 'html/index.html'
 
