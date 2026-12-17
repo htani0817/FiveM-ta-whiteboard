@@ -3,7 +3,7 @@
 -- 書けるのは誰でも（同時に 1 人まで）。片付けられるのは置いた人と管理者
 -- クライアントから来た値は必ずここで検査する
 
-local boards = {}   -- [id] = { id, ownerCid, ownerName, x, y, z, heading, version }
+local boards = {}   -- [id] = { id, ownerCid, ownerName, mount, x, y, z, heading, version }
 local images = {}   -- [id] = data URI（読んだものだけ覚えておく）
 local editing = {}  -- [id] = { src, name, at }（書いている人の鍵）
 local lastAt = {}   -- src → { 種類 → 最後に受けた時刻（ミリ秒） }
@@ -76,7 +76,7 @@ end
 local function publicBoard(b)
     local e = editing[b.id]
     return {
-        id = b.id, ownerCid = b.ownerCid, ownerName = b.ownerName,
+        id = b.id, ownerCid = b.ownerCid, ownerName = b.ownerName, mount = b.mount,
         x = b.x, y = b.y, z = b.z, heading = b.heading, version = b.version,
         editor = e and e.name or nil,
     }
@@ -134,6 +134,7 @@ MySQL.ready(function()
             id INT UNSIGNED NOT NULL AUTO_INCREMENT,
             owner_cid VARCHAR(64) NOT NULL,
             owner_name VARCHAR(64) NOT NULL,
+            mount VARCHAR(8) NOT NULL DEFAULT 'stand',
             x DOUBLE NOT NULL,
             y DOUBLE NOT NULL,
             z DOUBLE NOT NULL,
@@ -146,11 +147,22 @@ MySQL.ready(function()
             KEY owner_cid (owner_cid)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     ]])
+    -- 1.0 の表には置き方（mount）の列が無い。無ければ足す（今あるボードは脚付きになる）
+    -- MySQL 8 は ADD COLUMN IF NOT EXISTS が使えないので、列があるかを先に見る
+    local hasMount = MySQL.scalar.await([[
+        SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ta_whiteboards' AND COLUMN_NAME = 'mount'
+    ]])
+    if tonumber(hasMount) == 0 then
+        MySQL.query.await("ALTER TABLE ta_whiteboards ADD COLUMN mount VARCHAR(8) NOT NULL DEFAULT 'stand' AFTER owner_name")
+        print('[ta-whiteboard] 表に置き方（mount）の列を足しました')
+    end
     -- 絵は重いので、起動時は位置だけ読む
-    local rows = MySQL.query.await('SELECT id, owner_cid, owner_name, x, y, z, heading, version FROM ta_whiteboards') or {}
+    local rows = MySQL.query.await('SELECT id, owner_cid, owner_name, mount, x, y, z, heading, version FROM ta_whiteboards') or {}
     for _, r in ipairs(rows) do
         boards[r.id] = {
             id = r.id, ownerCid = r.owner_cid, ownerName = r.owner_name,
+            mount = Mount.valid(r.mount) and r.mount or Mount.STAND,
             x = r.x, y = r.y, z = r.z, heading = r.heading, version = r.version,
         }
     end
@@ -203,6 +215,9 @@ lib.callback.register('ta-whiteboard:place', function(src, data)
     local x, y, z, heading = finite(data.x), finite(data.y), finite(data.z), finite(data.heading)
     if not (x and y and z and heading) then return { ok = false, message = '置く場所が正しくありません' } end
     heading = heading % 360.0
+    -- 置き方は脚付きと壁掛けだけ。無ければ脚付き（1.0 のクライアント）
+    local mount = data.mount == nil and Mount.STAND or data.mount
+    if not Mount.valid(mount) then return { ok = false, message = '置き方が正しくありません' } end
 
     -- 自分の近くにしか置けない
     local ped = GetPlayerPed(src)
@@ -217,8 +232,9 @@ lib.callback.register('ta-whiteboard:place', function(src, data)
     if mine >= Config.MaxPerPlayer and not isAdmin(src) then
         return { ok = false, message = ('ボードは 1 人 %d 台までです'):format(Config.MaxPerPlayer) }
     end
+    local here = { mount = mount, x = x, y = y, z = z, heading = heading }
     for _, b in pairs(boards) do
-        if dist(b.x, b.y, b.z, x, y, z) < Config.Place.minSpacing then
+        if Mount.tooClose(here, b) then
             return { ok = false, message = 'ほかのボードに近すぎます' }
         end
     end
@@ -229,14 +245,14 @@ lib.callback.register('ta-whiteboard:place', function(src, data)
     end
     local name = nameOf(player)
     local id = MySQL.insert.await(
-        'INSERT INTO ta_whiteboards (owner_cid, owner_name, x, y, z, heading) VALUES (?, ?, ?, ?, ?, ?)',
-        { cid, name, x, y, z, heading })
+        'INSERT INTO ta_whiteboards (owner_cid, owner_name, mount, x, y, z, heading) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        { cid, name, mount, x, y, z, heading })
     if not id then
         exports.ox_inventory:AddItem(src, Config.Item, 1)
         return { ok = false, message = '保存に失敗しました' }
     end
 
-    local b = { id = id, ownerCid = cid, ownerName = name, x = x, y = y, z = z, heading = heading, version = 0 }
+    local b = { id = id, ownerCid = cid, ownerName = name, mount = mount, x = x, y = y, z = z, heading = heading, version = 0 }
     boards[id] = b
     images[id] = false
     TriggerClientEvent('ta-whiteboard:client:added', -1, publicBoard(b))
@@ -386,7 +402,8 @@ RegisterCommand(Config.AdminCommand, function(src, args)
     local count = 0
     for _, b in pairs(boards) do
         count = count + 1
-        print(('#%d  %s  (%.1f, %.1f, %.1f)  版 %d'):format(b.id, b.ownerName, b.x, b.y, b.z, b.version))
+        print(('#%d  %s  %s  (%.1f, %.1f, %.1f)  版 %d'):format(b.id, b.ownerName,
+            b.mount == Mount.WALL and '壁掛け' or '脚付き', b.x, b.y, b.z, b.version))
     end
     print(('[ta-whiteboard] 全部で %d 台'):format(count))
 end, false)

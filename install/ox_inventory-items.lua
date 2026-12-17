@@ -7,7 +7,7 @@
     stack = false,
     close = true,
     consume = 0, -- 置いたときにサーバーが1個減らす（ここで減らすと2個減る）
-    description = 'どこにでも置けるホワイトボード。使うと置く場所を選べる',
+    description = '床に置くか壁に掛けられるホワイトボード。使うと置く場所を選べる（G で脚付き／壁掛け）',
     client = {
         event = 'ta-whiteboard:client:use',
     },

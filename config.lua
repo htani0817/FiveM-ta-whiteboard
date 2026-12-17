@@ -4,12 +4,17 @@ Config = {}
 -- 使うと置く場所を選ぶ画面になる。片付けるとアイテムに戻る
 Config.Item = 'ta_whiteboard'
 
--- モデル（stream/ の ta_whiteboard.ydr と ta_whiteboard.ytyp）
-Config.Model = `ta_whiteboard`
+-- モデル（stream/ の ta_whiteboard.ydr・ta_whiteboard_wall.ydr と ta_whiteboard.ytyp）
+Config.Model = `ta_whiteboard`          -- 脚付き（床に置く）
+Config.WallModel = `ta_whiteboard_wall` -- 壁掛け（置く画面で G を押して切り替える）
 
--- 書く面（モデルの原点＝床の中心から見た位置・m）。正面は -Y
--- blender/PARTS.md の板面（x -0.88〜0.88・z 0.96〜1.84・y -0.010）より 2 mm 手前に絵を貼る
+-- 書く面（モデルの原点から見た位置・m）。正面は -Y
+-- 脚付きの原点は床の中心。blender/PARTS.md の板面（x -0.88〜0.88・z 0.96〜1.84・y -0.010）より 2 mm 手前に絵を貼る
 Config.Surface = { halfWidth = 0.88, bottom = 0.96, top = 1.84, y = -0.012 }
+-- 壁掛けの原点は壁の面・板の中心。板面は壁から 3.2 cm 手前（y -0.032）。絵はその 2 mm 手前
+Config.WallSurface = { halfWidth = 0.88, bottom = -0.44, top = 0.44, y = -0.034 }
+-- 壁掛けの外形（枠・ペントレーまで含む）。掛けられるかの確かめと、壁掛けどうしの間隔に使う
+Config.WallBox = { halfWidth = 0.904, bottom = -0.506, top = 0.464, depth = 0.103 }
 
 -- 絵の大きさ（px）。板と同じ 2:1
 Config.ImageWidth = 1536
@@ -27,7 +32,10 @@ Config.MaxTotal = 50      -- サーバー全体
 Config.Place = {
     maxDistance = 4.0,     -- 自分から置き場所までの距離（m）
     rotateStep = 5.0,      -- ホイール・矢印キー 1 回で回す角度
-    minSpacing = 1.2,      -- ほかのボードとの間を最低これだけ空ける（m）
+    minSpacing = 1.2,      -- ほかのボードとの間を最低これだけ空ける（m。板の中心どうし）
+    wallGap = 0.05,        -- 同じ壁に並べる壁掛けどうしは、枠と枠の間をこれだけ空ければよい（m）
+    wallMaxTilt = 0.2,     -- 壁の傾きの上限（当たった面の向きの上下成分。0 で垂直の壁だけ）
+    wallFlatness = 0.06,   -- 板の四隅で、壁がこれより凸凹していたら掛けない（m）
 }
 
 -- 見え方

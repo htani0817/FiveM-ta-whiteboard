@@ -192,8 +192,8 @@ local function assignSlots()
 end
 
 -- 板の四隅（物体は動かないので、出したときに一度だけ求める）
-local function surfaceOf(obj)
-    local s = Config.Surface
+local function surfaceOf(obj, mount)
+    local s = Mount.surface(mount)
     local function at(x, z) return GetOffsetFromEntityInWorldCoords(obj, x, s.y, z) end
     return {
         tl = at(-s.halfWidth, s.top), tr = at(s.halfWidth, s.top),
@@ -238,16 +238,18 @@ local function canPickUp(b)
 end
 
 local function spawn(b)
-    if not pcall(lib.requestModel, Config.Model, 10000) then
+    local mount = Mount.of(b)
+    local model = Mount.model(mount)
+    if not pcall(lib.requestModel, model, 10000) then
         print('[ta-whiteboard] モデルを読み込めません。stream/ と data_file を確かめてください')
         return
     end
-    local obj = CreateObjectNoOffset(Config.Model, b.x, b.y, b.z, false, false, false)
+    local obj = CreateObjectNoOffset(model, b.x, b.y, b.z, false, false, false)
     SetEntityHeading(obj, b.heading)
     FreezeEntityPosition(obj, true)
-    SetModelAsNoLongerNeeded(Config.Model)
+    SetModelAsNoLongerNeeded(model)
     b.obj = obj
-    b.geo = surfaceOf(obj)
+    b.geo = surfaceOf(obj, mount)
 
     local id = b.id
     exports.ox_target:addLocalEntity(obj, {
@@ -365,7 +367,7 @@ local function rotationToDirection(rot)
     return vector3(-math.sin(z) * c, math.cos(z) * c, math.sin(x))
 end
 
--- カメラの向きの先で、床に当たった所
+-- カメラの向きの先で、床や壁に当たった所
 local function castFromCamera(distance, ignore)
     local from = GetGameplayCamCoord()
     local to = from + rotationToDirection(GetGameplayCamRot(2)) * distance
@@ -381,7 +383,7 @@ local function probe(from, to, ignore)
     return hit == 1, coords, normal
 end
 
--- 置き場所を探す。カメラの先が床で、近ければそこ。
+-- 置き場所を探す（脚付き）。カメラの先が床で、近ければそこ。
 -- 空を向いている・遠すぎるときは、向いている方向の手前で真下の床を探す
 local function findSpot(ghost)
     local pos = GetEntityCoords(PlayerPedId())
@@ -407,70 +409,153 @@ local function findSpot(ghost)
     return probe(above, above - vector3(0.0, 0.0, 3.5), ghost)
 end
 
--- 置けるか（距離・床の傾き・ほかのボードとの間）
-local function placeProblem(coords, normal)
+-- 壁の向き（当たった面の向き）から、板の表が手前を向く heading を求める
+-- 表（-Y）の向きは (sin h, -cos h) なので、それが面の向き (nx, ny) になる h
+local function wallHeading(normal)
+    return math.deg(math.atan(normal.x, -normal.y)) % 360.0
+end
+
+-- 掛け場所を探す（壁掛け）。カメラの先の壁に当たった所が板の中心になる
+-- 戻り値: 見つかったか, 当たった所, 面の向き, heading
+local function findWallSpot(ghost)
+    local hit, coords, normal = castFromCamera(Config.Place.maxDistance + 6.0, ghost)
+    if not hit then return false end
+    local flat = #vector3(normal.x, normal.y, 0.0)
+    if flat < 0.01 then return true, coords, normal, nil end -- 床か天井。heading は決まらない
+    return true, coords, normal, wallHeading(normal)
+end
+
+-- 板の四隅と真ん中で、壁が平らに続いていて手前に物が無いか
+-- 板の外形の各点で、壁の手前 25 cm から奥 10 cm へ線を引き、壁に当たった深さを見る
+local function wallFits(coords, heading, ghost)
+    local rx, ry, nx, ny = Mount.axes(heading)
+    local front = vector3(-nx, -ny, 0.0) -- 表の向き（壁から手前へ）
+    local right = vector3(rx, ry, 0.0)
+    local box, tol = Config.WallBox, Config.Place.wallFlatness
+    local w, top, bottom = box.halfWidth, box.top, box.bottom
+    local points = { { -w, top }, { w, top }, { -w, bottom }, { w, bottom }, { 0.0, 0.0 }, { 0.0, top }, { 0.0, bottom } }
+    for _, p in ipairs(points) do
+        local at = coords + right * p[1] + vector3(0.0, 0.0, p[2])
+        local hit, hitAt = probe(at + front * 0.25, at - front * 0.10, ghost)
+        if not hit then return false end
+        -- 当たった所の、壁の面からの手前への距離（＋なら手前に何かある、－なら壁がへこんでいる）
+        local d = (hitAt.x - at.x) * front.x + (hitAt.y - at.y) * front.y
+        if math.abs(d) > tol then return false end
+    end
+    return true
+end
+
+-- 置けるか（距離・床や壁の傾き・ほかのボードとの間）。置けなければ理由を返す
+local function placeProblem(mount, coords, normal, heading, ghost)
     local pos = GetEntityCoords(PlayerPedId())
     if #(pos - coords) > Config.Place.maxDistance then return '遠すぎます' end
-    if normal.z < 0.8 then return '平らな床に置いてください' end
+    if mount == Mount.WALL then
+        if not heading or math.abs(normal.z) > Config.Place.wallMaxTilt then return '壁に向けてください' end
+        if not wallFits(coords, heading, ghost) then return 'ここには掛けられません（壁が平らでないか、周りに物があります）' end
+    elseif normal.z < 0.8 then
+        return '平らな床に置いてください'
+    end
+    local here = { mount = mount, x = coords.x, y = coords.y, z = coords.z, heading = heading or 0.0 }
     for _, b in pairs(boards) do
-        if #(vector3(b.x, b.y, b.z) - coords) < Config.Place.minSpacing then return 'ほかのボードに近すぎます' end
+        if Mount.tooClose(here, b) then return 'ほかのボードに近すぎます' end
     end
     return nil
 end
 
-local CONTROLS_BLOCKED = { 14, 15, 16, 17, 24, 25, 37, 38, 44, 140, 141, 142, 177, 191, 199, 200, 257, 263 }
+local CONTROLS_BLOCKED = { 14, 15, 16, 17, 24, 25, 37, 38, 44, 47, 140, 141, 142, 177, 191, 199, 200, 257, 263 }
+
+local lastMount = Mount.STAND -- 前に使った置き方（次に置くときもそこから始める）
+
+local function makeGhost(mount)
+    local model = Mount.model(mount)
+    if not pcall(lib.requestModel, model, 10000) then return nil end
+    local start = GetEntityCoords(PlayerPedId())
+    local ghost = CreateObjectNoOffset(model, start.x, start.y, start.z - 5.0, false, false, false)
+    SetEntityAlpha(ghost, 170, false)
+    SetEntityCollision(ghost, false, false)
+    FreezeEntityPosition(ghost, true)
+    SetModelAsNoLongerNeeded(model)
+    return ghost
+end
 
 local function placeBoard()
     if placing or editingId or viewing then return end
     if IsPedInAnyVehicle(PlayerPedId(), false) then return notify('乗り物の中では置けません', 'error') end
-    if not pcall(lib.requestModel, Config.Model, 10000) then return notify('モデルを読み込めませんでした', 'error') end
+    local mount = lastMount
+    local ghost = makeGhost(mount)
+    if not ghost then return notify('モデルを読み込めませんでした', 'error') end
     placing = true
 
-    local ped = PlayerPedId()
-    local start = GetEntityCoords(ped)
-    local ghost = CreateObjectNoOffset(Config.Model, start.x, start.y, start.z - 5.0, false, false, false)
-    SetEntityAlpha(ghost, 170, false)
-    SetEntityCollision(ghost, false, false)
-    FreezeEntityPosition(ghost, true)
-    SetModelAsNoLongerNeeded(Config.Model)
-
-    -- 板の表（-Y）が自分の方を向くように置く
-    local heading = GetEntityHeading(ped)
+    -- 脚付きは板の表（-Y）が自分の方を向くように置く。壁掛けは壁の向きで決まる
+    local heading = GetEntityHeading(PlayerPedId())
     local lastText = nil
     local result = nil
 
     while placing do
         for _, c in ipairs(CONTROLS_BLOCKED) do DisableControlAction(0, c, true) end
-        local hit, coords, normal = findSpot(ghost)
+
+        -- G で脚付きと壁掛けを切り替える（見本のモデルも入れ替える）
+        if IsDisabledControlJustPressed(0, 47) then
+            local other = mount == Mount.WALL and Mount.STAND or Mount.WALL
+            local g = makeGhost(other)
+            if g then
+                DeleteEntity(ghost)
+                ghost, mount, lastMount = g, other, other
+            else
+                notify('モデルを読み込めませんでした', 'error')
+            end
+        end
+
+        local hit, coords, normal, wallH
+        if mount == Mount.WALL then
+            hit, coords, normal, wallH = findWallSpot(ghost)
+        else
+            hit, coords, normal = findSpot(ghost)
+        end
+        local useHeading = mount == Mount.WALL and wallH or heading
+
         -- 「hit and placeProblem() or ...」と書くと、置ける（nil）ときも右側になるので分けて書く
         local problem
         if hit then
-            problem = placeProblem(coords, normal)
+            problem = placeProblem(mount, coords, normal, useHeading, ghost)
         else
-            problem = '床が見つかりません'
+            problem = mount == Mount.WALL and '壁が見つかりません' or '床が見つかりません'
         end
-        if hit then
+        if hit and useHeading then
             SetEntityCoordsNoOffset(ghost, coords.x, coords.y, coords.z, false, false, false)
-            SetEntityHeading(ghost, heading)
+            SetEntityHeading(ghost, useHeading)
             SetEntityVisible(ghost, true, false)
-            local r, g = problem and 220 or 60, problem and 60 or 200
-            DrawMarker(25, coords.x, coords.y, coords.z + 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                2.0, 0.8, 1.0, r, g, 80, 120, false, false, 2, false, nil, nil, false)
+            if mount == Mount.WALL then
+                -- 掛けられないときは見本を薄くする
+                SetEntityAlpha(ghost, problem and 90 or 190, false)
+            else
+                local r, g = problem and 220 or 60, problem and 60 or 200
+                DrawMarker(25, coords.x, coords.y, coords.z + 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    2.0, 0.8, 1.0, r, g, 80, 120, false, false, 2, false, nil, nil, false)
+            end
         else
             SetEntityVisible(ghost, false, false)
         end
 
-        local text = ('[E] 置く　[ホイール / ← →] 回す　[Backspace] やめる%s'):format(problem and ('\n' .. problem) or '')
+        local keys
+        if mount == Mount.WALL then
+            keys = '[E] 掛ける　[G] 脚付きにする　[Backspace] やめる'
+        else
+            keys = '[E] 置く　[ホイール / ← →] 回す　[G] 壁掛けにする　[Backspace] やめる'
+        end
+        local text = keys .. (problem and ('\n' .. problem) or '')
         if text ~= lastText then
             lib.showTextUI(text, { position = 'left-center' })
             lastText = text
         end
 
-        if IsDisabledControlJustPressed(0, 15) then heading = heading + Config.Place.rotateStep end
-        if IsDisabledControlJustPressed(0, 14) then heading = heading - Config.Place.rotateStep end
-        if IsDisabledControlPressed(0, 174) then heading = heading + 90.0 * GetFrameTime() end
-        if IsDisabledControlPressed(0, 175) then heading = heading - 90.0 * GetFrameTime() end
-        heading = heading % 360.0
+        if mount == Mount.STAND then
+            if IsDisabledControlJustPressed(0, 15) then heading = heading + Config.Place.rotateStep end
+            if IsDisabledControlJustPressed(0, 14) then heading = heading - Config.Place.rotateStep end
+            if IsDisabledControlPressed(0, 174) then heading = heading + 90.0 * GetFrameTime() end
+            if IsDisabledControlPressed(0, 175) then heading = heading - 90.0 * GetFrameTime() end
+            heading = heading % 360.0
+        end
 
         if IsDisabledControlJustPressed(0, 177) or IsDisabledControlJustPressed(0, 200) or IsDisabledControlJustPressed(0, 25) then
             placing = false
@@ -478,7 +563,7 @@ local function placeBoard()
             if problem then
                 notify(problem, 'error')
             else
-                result = { x = coords.x, y = coords.y, z = coords.z, heading = heading }
+                result = { mount = mount, x = coords.x, y = coords.y, z = coords.z, heading = useHeading }
                 placing = false
             end
         end
@@ -490,7 +575,7 @@ local function placeBoard()
     if result then
         local res = lib.callback.await('ta-whiteboard:place', false, result)
         if res and res.ok then
-            notify('ホワイトボードを置きました', 'success')
+            notify(result.mount == Mount.WALL and 'ホワイトボードを壁に掛けました' or 'ホワイトボードを置きました', 'success')
         else
             notify(res and res.message or '置けませんでした', 'error')
         end
@@ -652,7 +737,7 @@ RegisterNetEvent('ta-whiteboard:client:adminMenu', function()
         })
         options[#options + 1] = {
             title = ('#%d %s'):format(b.id, b.ownerName),
-            description = ('%.0f m 先・版 %d%s'):format(d, b.version, b.editor and ('・%sさんが書いています'):format(b.editor) or ''),
+            description = ('%s・%.0f m 先・版 %d%s'):format(Mount.of(b) == Mount.WALL and '壁掛け' or '脚付き', d, b.version, b.editor and ('・%sさんが書いています'):format(b.editor) or ''),
             icon = 'chalkboard', menu = sub,
         }
     end

@@ -3,9 +3,9 @@ game 'gta5'
 lua54 'yes'
 
 name 'ta-whiteboard'
-description 'Whiteboard you can place anywhere and draw on; drawings are saved and shown on the board'
+description 'Whiteboard you can place on the floor or hang on a wall and draw on; drawings are saved and shown on the board'
 author 'Tani'
-version '1.0.1'
+version '1.1.0'
 
 ui_page 'html/index.html'
 
@@ -17,12 +17,13 @@ files {
     'stream/ta_whiteboard.ytyp'
 }
 
--- 自作モデル（ydr）は stream/ に置けば自動で読まれる。ytyp はここで登録する
+-- 自作モデル（脚付きと壁掛けの ydr）は stream/ に置けば自動で読まれる。ytyp（2 つ分）はここで登録する
 data_file 'DLC_ITYP_REQUEST' 'stream/ta_whiteboard.ytyp'
 
 shared_scripts {
     '@ox_lib/init.lua',
-    'config.lua'
+    'config.lua',
+    'shared/mount.lua'
 }
 
 client_scripts {
