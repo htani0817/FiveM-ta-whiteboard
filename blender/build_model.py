@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-# 脚付きのホワイトボード ta_whiteboard を Blender で組み立て、Sollumz で FiveM 用に書き出す
+# 脚付きのホワイトボード ta_whiteboard と壁掛けの ta_whiteboard_wall を Blender で組み立て、Sollumz で FiveM 用に書き出す
 # 先に py -3.13 make_textures.py でテクスチャを作ってから:
 #   blender -b --python build_model.py  （--factory-startup を付けると Sollumz の依存 szio が読めない）
-# 出力: ../stream/ta_whiteboard.ydr, ta_whiteboard.ytyp
+# 出力: ../stream/ta_whiteboard.ydr, ta_whiteboard_wall.ydr, ta_whiteboard.ytyp（archetype 2 つ）
 #       ./ta_whiteboard.blend（Blender で開いて直せる）、./preview/*.png（確認用の描画）、../install/whiteboard.png（ox_inventory のアイコン）
-#       ./stats.json（三角形の数と外形。verify_model.py が読み直した結果と比べる）
-# 正面（書く面）は -Y、上は +Z、原点は床の中心。寸法は PARTS.md
+#       ./stats.json（モデルごとの三角形の数と外形。verify_model.py が読み直した結果と比べる）
+# 正面（書く面）は -Y、上は +Z。原点は脚付きが床の中心、壁掛けが壁に付く面の板の中心。寸法は PARTS.md
 import bpy, bmesh, json, math, os, shutil, sys
 from mathutils import Vector
 
@@ -23,6 +23,7 @@ import common
 from common import add_bounds, convert_obj_to_drawable, create_shader
 
 NAME = "ta_whiteboard"
+WALL_NAME = "ta_whiteboard_wall"
 LAYOUT = json.load(open(os.path.join(TEX, "layout.json"), encoding="utf-8"))
 MAT = 0            # 材質は spec.sps の 1 つだけ
 MAX_TRIS = 6000
@@ -37,9 +38,16 @@ HX, HZ = SURF_X, (SURF_Z[1] - SURF_Z[0]) / 2
 POST_X = 0.935
 CASTER_Y = 0.255
 
+# 壁掛けは、板とトレーを脚付きと同じ形で作り、裏に掛け金具を付けてから動かす
+# 金具の裏（y = WALL_BACK）が壁の面（y = 0）、板の中心（z = CZ）が原点の高さになる
+WALL_BACK = 0.022
+WALL_SHIFT = (0.0, -WALL_BACK, -CZ)
+
 # 部品表の外形（PARTS.md）。ビルドの終わりに、できた形と比べる
-EXPECT_MIN = (-0.9795, -0.310, 0.0)
-EXPECT_MAX = (0.9795, 0.310, 1.942)
+EXPECT = {
+    NAME: ((-0.9795, -0.310, 0.0), (0.9795, 0.310, 1.942)),
+    WALL_NAME: ((-0.904, -0.1025, -0.5055), (0.904, 0.0, 0.464)),
+}
 
 common.reset_scene()
 
@@ -119,9 +127,9 @@ class Builder(common.Builder):
         self.quad(ps, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], rect[1], Vector(outward))
 
 
-def material():
+def material(name):
     mat = create_shader("spec.sps")
-    mat.name = NAME
+    mat.name = name
     for node, tex in (("DiffuseSampler", "ta_whiteboard_d"), ("SpecSampler", "ta_whiteboard_s")):
         n = mat.node_tree.nodes.get(node)
         n.image = common.image(TEX, tex)
@@ -208,6 +216,14 @@ def stand(B):
     B.cylinder((0.0, 0.0, 0.300), "X", 0.013, 2 * (POST_X - 0.020), 16, B.S("paint"), None)
 
 
+def hanger(B):
+    # 壁掛けの裏の金具（鋼）。縦の 2 本と上の横棒。背板（y = 0.012）と枠の後ろ（y = 0.014）から壁（y = WALL_BACK）まで
+    for sx in (-1, 1):
+        x0, x1 = sorted((sx * 0.52, sx * 0.58))
+        B.bevel_box((x0, 0.0135, CZ - 0.32), (x1, WALL_BACK, CZ + 0.32), 0.003, B.S("steel"))
+    B.bevel_box((-0.52, 0.0135, CZ + 0.24), (0.52, WALL_BACK, CZ + 0.30), 0.003, B.S("steel"))
+
+
 def caster(B, x, y, sy):
     # 台座の板 → 旋回部 → フォーク 2 枚 → 車輪（ハブの絵は車輪の側面）→ 軸 → ストッパーのレバー
     B.bevel_box((x - 0.020, y - 0.020, 0.080), (x + 0.020, y + 0.020, 0.085), 0.002, B.S("steel"))
@@ -222,7 +238,7 @@ def caster(B, x, y, sy):
     B.bevel_box((x - 0.010, y0, 0.058), (x + 0.010, y1, 0.066), 0.002, B.S("red"))
 
 
-def to_object(B, mats):
+def to_object(B, name, mats):
     bm = B.bm
     bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=1e-7)
     bad = [f for f in bm.faces if f.calc_area() < 1e-10]
@@ -236,7 +252,7 @@ def to_object(B, mats):
         lf = e.link_faces
         e.smooth = not (len(lf) != 2 or lf[0].normal.angle(lf[1].normal, 0.0) > lim)
     bmesh.ops.triangulate(bm, faces=bm.faces)
-    me = bpy.data.meshes.new(NAME)
+    me = bpy.data.meshes.new(name)
     bm.to_mesh(me)
     bm.free()
     col = me.color_attributes.new(name="Color 1", type="BYTE_COLOR", domain="CORNER")
@@ -244,7 +260,7 @@ def to_object(B, mats):
         d.color = (1.0, 1.0, 1.0, 1.0)
     for m in mats:
         me.materials.append(m)
-    obj = bpy.data.objects.new(NAME, me)
+    obj = bpy.data.objects.new(name, me)
     bpy.context.collection.objects.link(obj)
     return obj
 
@@ -254,7 +270,7 @@ def build():
     board(B)
     tray(B)
     stand(B)
-    obj = to_object(B, [material()])
+    obj = to_object(B, NAME, [material(NAME)])
     d = convert_obj_to_drawable(obj)
     d.name = NAME
     add_bounds(d, [
@@ -268,34 +284,59 @@ def build():
     return d
 
 
+def build_wall():
+    B = Builder(LAYOUT, (512, 512))
+    board(B)
+    tray(B)
+    hanger(B)
+    # 原点を壁の面・板の中心へ（金具の裏が y = 0、板の中心が z = 0）
+    bmesh.ops.translate(B.bm, vec=Vector(WALL_SHIFT), verts=B.bm.verts)
+    obj = to_object(B, WALL_NAME, [material(WALL_NAME)])
+    d = convert_obj_to_drawable(obj)
+    d.name = WALL_NAME
+    dy, dz = WALL_SHIFT[1], WALL_SHIFT[2]
+    add_bounds(d, [
+        ((-0.905, -0.080 + dy, 0.890 + dz), (0.905, -0.002, 1.870 + dz)),  # 板・枠・トレー（壁の面からは 2mm 離す）
+    ], "METAL_SOLID_MEDIUM")
+    return d
+
+
 wb = build()
+wall = build_wall()
 
 # ---------------------------------------------------------------------------
 # 三角形の数と外形を部品表と比べる
 # ---------------------------------------------------------------------------
 bpy.context.view_layer.update()
-model = [o for o in bpy.data.objects if o.type == "MESH" and o.parent == wb and "bound" not in str(o.sollum_type).lower()]
-tris = 0
-mn, mx = Vector((9, 9, 9)), Vector((-9, -9, -9))
-for o in model:
-    tris += sum(len(p.vertices) - 2 for p in o.data.polygons)
-    for v in o.data.vertices:
-        w = o.matrix_world @ v.co
-        mn = Vector(map(min, mn, w))
-        mx = Vector(map(max, mx, w))
-err = max(max(abs(a - b) for a, b in zip(mn, EXPECT_MIN)), max(abs(a - b) for a, b in zip(mx, EXPECT_MAX)))
-print("tris %d / %d" % (tris, MAX_TRIS))
-print("bounds min %s max %s" % (tuple(round(v, 4) for v in mn), tuple(round(v, 4) for v in mx)))
-print("size error %.2f mm / %.2f mm" % (err * 1000, MAX_ERR * 1000))
-assert tris <= MAX_TRIS, "三角形が多すぎる"
-assert err <= MAX_ERR, "外形が部品表と合わない"
-json.dump({"meshes": len(model), "tris": tris, "min": [round(v, 4) for v in mn], "max": [round(v, 4) for v in mx]},
+
+
+def measure(d):
+    model = [o for o in bpy.data.objects if o.type == "MESH" and o.parent == d and "bound" not in str(o.sollum_type).lower()]
+    tris = 0
+    mn, mx = Vector((9, 9, 9)), Vector((-9, -9, -9))
+    for o in model:
+        tris += sum(len(p.vertices) - 2 for p in o.data.polygons)
+        for v in o.data.vertices:
+            w = o.matrix_world @ v.co
+            mn = Vector(map(min, mn, w))
+            mx = Vector(map(max, mx, w))
+    emn, emx = EXPECT[d.name]
+    err = max(max(abs(a - b) for a, b in zip(mn, emn)), max(abs(a - b) for a, b in zip(mx, emx)))
+    print("%s tris %d / %d" % (d.name, tris, MAX_TRIS))
+    print("%s bounds min %s max %s" % (d.name, tuple(round(v, 4) for v in mn), tuple(round(v, 4) for v in mx)))
+    print("%s size error %.2f mm / %.2f mm" % (d.name, err * 1000, MAX_ERR * 1000))
+    assert tris <= MAX_TRIS, d.name + " の三角形が多すぎる"
+    assert err <= MAX_ERR, d.name + " の外形が部品表と合わない"
+    return {"meshes": len(model), "tris": tris, "min": [round(v, 4) for v in mn], "max": [round(v, 4) for v in mx]}
+
+
+json.dump({d.name: measure(d) for d in (wb, wall)},
           open(os.path.join(HERE, "stats.json"), "w", encoding="utf-8", newline="\n"), indent=1)
 
 # ---------------------------------------------------------------------------
 # ytyp・書き出し・保存
 # ---------------------------------------------------------------------------
-ytyp = common.make_ytyp(NAME, (wb,))
+ytyp = common.make_ytyp(NAME, (wb, wall))
 for a in ytyp.archetypes:
     a.lod_dist = 120.0
     a.hd_texture_dist = 30.0
@@ -307,6 +348,15 @@ common.save_blend(os.path.join(HERE, NAME + ".blend"))
 # ---------------------------------------------------------------------------
 shot = common.setup_render(PREVIEW)
 scene = bpy.context.scene
+
+
+def show(d, on):
+    for o in [d] + list(d.children_recursive):
+        if "bound" not in str(o.sollum_type).lower():
+            o.hide_render = not on
+
+
+show(wall, False)
 scene.render.resolution_x, scene.render.resolution_y = 1200, 1000
 c = (0.0, 0.0, 1.0)
 shot("front", (0.0, -4.2, 1.2), c, 40)
@@ -323,4 +373,49 @@ scene.render.resolution_x = scene.render.resolution_y = 256
 scene.display.render_aa = "32"
 shot("icon", (2.6, -3.6, 1.9), (0.0, 0.0, 0.98), 40)
 shutil.copyfile(os.path.join(PREVIEW, "icon.png"), os.path.join(INSTALL, "whiteboard.png"))
+
+# ---------------------------------------------------------------------------
+# 壁掛けの写真。書き出しの後なので、壁と床（ただのメッシュ）を足し、モデルを動かしてよい
+# ---------------------------------------------------------------------------
+scene.render.film_transparent = False
+scene.render.resolution_x, scene.render.resolution_y = 1200, 1000
+scene.display.render_aa = "8"
+
+
+def flat(name, ps, color):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(ps, [], [(0, 1, 2, 3)])
+    m = bpy.data.materials.new(name)
+    m.diffuse_color = color
+    me.materials.append(m)
+    o = bpy.data.objects.new(name, me)
+    bpy.context.collection.objects.link(o)
+    return o
+
+
+WALL_Z = 1.45  # 壁掛けの板の中心の高さ（写真だけの値）
+backwall = flat("photo_wall", [(-1.6, 0.0, 0.0), (1.6, 0.0, 0.0), (1.6, 0.0, 2.8), (-1.6, 0.0, 2.8)], (0.78, 0.76, 0.72, 1.0))
+floor = flat("photo_floor", [(-1.6, -2.5, 0.0), (1.6, -2.5, 0.0), (1.6, 0.0, 0.0), (-1.6, 0.0, 0.0)], (0.45, 0.42, 0.40, 1.0))
+show(wb, False)
+show(wall, True)
+wall.location = (0.0, 0.0, WALL_Z)
+c = (0.0, 0.0, WALL_Z - 0.05)
+shot("wall_front", (0.0, -3.4, 1.4), c, 40)
+shot("wall_three_quarter", (2.0, -2.7, 1.8), c, 40)
+shot("wall_side", (2.6, -0.9, 1.5), (0.0, -0.05, WALL_Z), 45)
+backwall.hide_render = True  # 壁を隠して裏の金具を見る
+shot("wall_back_hanger", (1.0, 1.2, 1.2), (0.0, 0.0, WALL_Z), 40)
+backwall.hide_render = False
+
+# 2 つを並べた写真（README の先頭）。脚付きは左、壁掛けは右の壁に
+show(wb, True)
+wb.location = (-1.25, -0.7, 0.0)
+wall.location = (0.85, 0.0, WALL_Z)
+backwall.data.vertices[0].co.x = backwall.data.vertices[3].co.x = -3.2  # 脚付きは壁から離して前に置く
+backwall.data.vertices[1].co.x = backwall.data.vertices[2].co.x = 2.4
+floor.data.vertices[0].co.x = floor.data.vertices[3].co.x = -3.2
+floor.data.vertices[1].co.x = floor.data.vertices[2].co.x = 2.4
+floor.data.vertices[0].co.y = floor.data.vertices[1].co.y = -4.0
+scene.render.resolution_x, scene.render.resolution_y = 1600, 900
+shot("lineup", (0.2, -5.4, 1.9), (-0.15, -0.3, 1.05), 38)
 print("done")

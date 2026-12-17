@@ -7,7 +7,7 @@ const [dir, test] = process.argv.slice(2);
 const L = lauxlib.luaL_newstate();
 lualib.luaL_openlibs(L);
 lua.lua_newtable(L);
-for (const f of ['config.lua', 'server/main.lua', 'client/main.lua']) {
+for (const f of ['config.lua', 'shared/mount.lua', 'server/main.lua', 'client/main.lua']) {
   const text = fs.readFileSync(path.join(dir, f), 'utf8').replace(/`[^`\n]+`/g, '12345');
   lua.lua_pushstring(L, to_luastring(text));
   lua.lua_setfield(L, -2, to_luastring(f));

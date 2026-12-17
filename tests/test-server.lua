@@ -6,6 +6,7 @@ local function ok(cond, msg)
 end
 
 assert(load(SOURCES['config.lua']))()
+assert(load(SOURCES['shared/mount.lua']))()
 
 -- ---- FiveM ----
 local events, handlers, threads, sent, printed, commands = {}, {}, {}, {}, {}, {}
@@ -59,12 +60,14 @@ local function call(name, src, ...) return callbacks[name](src, ...) end
 
 -- ---- oxmysql（表 1 つを疑似する） ----
 local rows, nextId, sqls, insertFails = {}, 1, {}, false
+local hasMountColumn = false -- 1.0 の表（mount 列なし）から始める
 local readyFn
 MySQL = {
   ready = function(fn) readyFn = fn end,
   query = { await = function(q, p)
     sqls[#sqls + 1] = q
     if q:find('^%s*CREATE') then return true end
+    if q:find('^ALTER') then hasMountColumn = true; return true end
     if q:find('^SELECT') then
       local list = {}
       for _, r in pairs(rows) do list[#list + 1] = r end
@@ -77,7 +80,7 @@ MySQL = {
     if insertFails then return nil end
     local id = nextId
     nextId = nextId + 1
-    rows[id] = { id = id, owner_cid = p[1], owner_name = p[2], x = p[3], y = p[4], z = p[5], heading = p[6], version = 0 }
+    rows[id] = { id = id, owner_cid = p[1], owner_name = p[2], mount = p[3], x = p[4], y = p[5], z = p[6], heading = p[7], version = 0 }
     return id
   end },
   update = { await = function(q, p)
@@ -85,7 +88,12 @@ MySQL = {
     if r then r.image, r.version = p[1], p[2] end
     return r and 1 or 0
   end },
-  scalar = { await = function(q, p) local r = rows[p[1]]; return r and r.image or nil end },
+  scalar = { await = function(q, p)
+    sqls[#sqls + 1] = q
+    if q:find('information_schema') then return hasMountColumn and 1 or 0 end
+    local r = rows[p[1]]
+    return r and r.image or nil
+  end },
 }
 
 -- 前からあったボードが 1 台ある状態で起動する
@@ -116,7 +124,10 @@ local PNG = 'data:image/png;base64,' .. ('A'):rep(40)
 ok(readyFn ~= nil, 'MySQL.ready を待つ')
 readyFn()
 ok(sqls[1]:find('CREATE TABLE IF NOT EXISTS ta_whiteboards') ~= nil, '表を作る')
-ok(not sqls[2]:find('image'), '起動時は絵を読まない（位置だけ）')
+ok(sqls[1]:find("mount VARCHAR%(8%) NOT NULL DEFAULT 'stand'") ~= nil, '新しい表には置き方の列がある')
+ok(sqls[2]:find('information_schema') ~= nil and sqls[3]:find('^ALTER TABLE ta_whiteboards ADD COLUMN mount') ~= nil,
+  '1.0 の表には置き方の列を足す（先に列があるかを見る）')
+ok(sqls[4]:find('mount') ~= nil and not sqls[4]:find('image'), '起動時は置き方と位置を読み、絵は読まない')
 ok(lastSent('ta-whiteboard:client:reload') and lastSent('ta-whiteboard:client:reload').target == -1, '読み込み後に全員へ読み直しを送る')
 
 addPlayer(1, 'CID1', '山田', '太郎', { x = 0.0, y = 0.0, z = 0.0 })
@@ -128,6 +139,7 @@ local list = call('ta-whiteboard:list', 1)
 ok(#list.boards == 1 and list.boards[1].id == 1 and list.boards[1].version == 2, '一覧に前からのボードが出る')
 ok(list.cid == 'CID1' and list.admin == false, '一覧に自分の cid と管理者か')
 ok(list.boards[1].image == nil, '一覧には絵を入れない')
+ok(list.boards[1].mount == 'stand', '置き方の無い前からのボードは脚付き')
 ok(call('ta-whiteboard:list', 3).admin == true, 'IsPlayerAceAllowed が 1 でも管理者になる')
 
 -- ================== 絵を取る ==================
@@ -144,15 +156,16 @@ fire('ta-whiteboard:server:getImage', 1, 10, 'abc')
 ok(replyOf(10).ok == false, '番号でない値は ok=false')
 
 -- ================== 置く ==================
-local function place(src, x, y, z, h)
+local function place(src, x, y, z, h, mount)
   later(1600)
-  return call('ta-whiteboard:place', src, { x = x, y = y, z = z, heading = h or 90.0 })
+  return call('ta-whiteboard:place', src, { x = x, y = y, z = z, heading = h or 90.0, mount = mount })
 end
 local r = place(1, 1.0, 0.0, 0.0, 370.0)
 ok(r.ok and r.id == 2, '置ける')
 ok(items[1] == 4, '置くとアイテムが 1 つ減る')
 ok(rows[2] and rows[2].owner_cid == 'CID1' and rows[2].owner_name == '山田 太郎', 'DB に置いた人と名前が入る')
 ok(rows[2].heading == 10.0, '向きは 360 で割った余り')
+ok(rows[2].mount == 'stand', '置き方を送らない（1.0 の）クライアントは脚付き')
 local added = lastSent('ta-whiteboard:client:added')
 ok(added and added.target == -1 and added.args[1].id == 2 and added.args[1].version == 0, '置いたら全員に知らせる')
 
@@ -161,6 +174,8 @@ ok(not place(1, 9.0, 0.0, 0.0).ok, '遠すぎる所には置けない')
 ok(not place(1, 1.5, 0.0, 0.0).ok, 'ほかのボードに近すぎると置けない')
 ok(not place(1, 0 / 0, 0.0, 0.0).ok, 'NaN は断る')
 ok(not place(1, math.huge, 0.0, 0.0).ok, '無限大は断る')
+ok(place(1, 3.0, 0.0, 0.0, 0.0, 'ceiling').message == '置き方が正しくありません', '脚付きと壁掛け以外の置き方は断る')
+ok(not place(1, 3.0, 0.0, 0.0, 0.0, 1).ok, '置き方が文字でなければ断る')
 later(1600)
 ok(not call('ta-whiteboard:place', 1, 'x').ok, '表でない値は断る')
 ok(not place(99, 3.0, 0.0, 0.0).ok, 'キャラクターの無い人は置けない')
@@ -189,6 +204,21 @@ local saveMax = Config.MaxTotal
 Config.MaxTotal = 8
 ok(place(2, 3.0, 3.0, 0.0).message:find('サーバー全体') ~= nil, '全体の上限で置けない')
 Config.MaxTotal = saveMax
+
+-- ================== 壁掛け ==================
+-- 向き 0 度の壁掛けは、表（-Y）が南を向き、+Y 側が壁。原点は壁の面・板の中心
+addPlayer(10, 'CID10', '壁', '掛け', { x = 1001.0, y = -1.0, z = 0.0 })
+addPlayer(11, 'CID11', '隣', '人', { x = 1001.0, y = -1.0, z = 0.0 })
+local w = place(10, 1000.0, 0.0, 1.5, 0.0, 'wall')
+ok(w.ok and rows[w.id].mount == 'wall', '壁掛けで掛けられる')
+ok(lastSent('ta-whiteboard:client:added').args[1].mount == 'wall', '掛けたら置き方も全員に知らせる')
+ok(place(11, 1001.85, 0.0, 1.5, 0.0, 'wall').message == 'ほかのボードに近すぎます', '同じ壁で枠が重なる所には掛けられない')
+ok(place(10, 1001.86, 0.0, 1.5, 0.0, 'wall').ok, '同じ壁なら枠と枠の間 5 cm で横に並べられる')
+ok(place(10, 1000.0, 0.0, 2.53, 0.0, 'wall').ok, '同じ壁なら上にも並べられる')
+ok(place(11, 1000.0, 0.0, 0.6, 3.0, 'wall').message == 'ほかのボードに近すぎます', '少し向きが違っても同じ壁なら重なりで見る')
+ok(not place(11, 1000.0, -0.6, 0.0, 0.0).ok, '壁掛けのすぐ前の床には脚付きを置けない')
+ok(not place(11, 1000.0, 0.1, 1.5, 180.0, 'wall').ok, '壁の裏側の真後ろには掛けられない（中心どうしが近い）')
+ok(call('ta-whiteboard:list', 1).boards ~= nil, '壁掛けがあっても一覧は読める')
 
 -- ================== 書く ==================
 local b2 = 2

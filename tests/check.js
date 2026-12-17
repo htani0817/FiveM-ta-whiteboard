@@ -4,10 +4,10 @@ const fs = require('fs');
 const path = require('path');
 const luaparse = require('luaparse');
 const dir = path.join(__dirname, '..');
-const files = ['fxmanifest.lua', 'config.lua', 'server/main.lua', 'client/main.lua', 'install/ox_inventory-items.lua'];
+const files = ['fxmanifest.lua', 'config.lua', 'shared/mount.lua', 'server/main.lua', 'client/main.lua', 'install/ox_inventory-items.lua'];
 const known = new Set((
   // このリソースのグローバル
-  'Config ' +
+  'Config Mount ' +
   // ox_lib・qbx_core・oxmysql・FiveM の Lua
   'lib cache qbx exports json source MySQL vec2 vec3 vec4 vector2 vector3 vector4 joaat Entity Player GlobalState LocalPlayer ' +
   'print pairs ipairs type tostring tonumber math table string os next select error assert pcall setmetatable rawget utf8 ' +
